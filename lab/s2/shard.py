@@ -12,7 +12,9 @@ import zlib
 
 def shard_key(parcel_id: str) -> str:
     # parcel ids look like "HCM-0042-0000137": depot - route - sequence
-    return parcel_id.split("-")[0]
+    # Keying by depot alone puts a whole (skewed) depot on one worker; the full id
+    # is unique per parcel, so a stable hash of it spreads load evenly.
+    return parcel_id
 
 
 def shard_of(key: str, n: int) -> int:
