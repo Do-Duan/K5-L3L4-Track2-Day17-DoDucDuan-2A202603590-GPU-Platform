@@ -57,11 +57,11 @@ def gpu_preprocess(x):
     mean, std = _NORM[key]
     x = x.float().div_(255)
     x = F.interpolate(x, size=(IMAGE_SIZE, IMAGE_SIZE), mode="bilinear", align_corners=False)
-    return ((x - mean) / std).contiguous(memory_format=torch.channels_last)
+    return (x - mean) / std
 
 
 def build_model() -> torch.nn.Module:
-    return torchvision.models.resnet18(num_classes=10).to(memory_format=torch.channels_last)
+    return torchvision.models.resnet18(num_classes=10)
 
 
 def make_optimizer(model):
@@ -104,4 +104,4 @@ def prepare_for_inference(model, device):
 @torch.no_grad()
 def infer_step(model, x):
     with torch.autocast(x.device.type, dtype=torch.float16, enabled=x.device.type == "cuda"):
-        return model(gpu_preprocess(x))
+        return model(gpu_preprocess(x).contiguous(memory_format=torch.channels_last))
