@@ -1,34 +1,56 @@
-# Section 3 · machine-readable half of your design. The checker recomputes every number here.
-# Your DESIGN file (Markdown, PDF, slides, a drawn diagram — your choice) explains WHY.
-app:
-  name: "Phân loại kiện hàng"            # e.g. "Invoice OCR for 300 shops"
-  one_line: "camera trên băng chuyền gửi ảnh kiện để phân loại tuyến; quản lý trạm theo dõi"        # who uses it, for what
+﻿app:
+  name: "Phân loại kiện hàng trên băng chuyền"
+  one_line: "Camera gửi ảnh kiện; API kiểm tra yêu cầu, model phân loại tuyến, rồi trả nhãn cho bộ điều khiển băng chuyền và dashboard theo dõi."
 load:
-  peak_rps: 400       # λ at peak (requests/s) — an assumption: say where it comes from
-  peak_to_avg: 1.5    # how spiky
+  peak_rps: 400
+  peak_to_avg: 1.5
   slo_p95_ms: 300
-  assumption_why: " Hệ thống phân loại kiện hàng cần xử lý nhanh để không làm chậm băng chuyền. Với tốc độ băng chuyền 1 kiện/giây, ta cần xử lý 1 kiện trong vòng 1 giây. Để đảm bảo SLO p95, ta đặt SLO p95 = 300ms."
-tiers:                # one entry per tier; add as many as your architecture has
-  - name: " "          # e.g. "GPU inference"
-    kind: " "          # Deployment | InferenceService | Job | JobSet | serverless | managed
-    bound: " "         # gpu | cpu | io
-    load_share: 1.0   # fraction of peak_rps that reaches this tier
-    per_replica_rps: 0  # X: what ONE replica sustains (measure it, or derive from section 1)
-    target_util: 0.7    # ρ: how hot you run replicas
-    replicas_peak: 0    # must equal ceil(peak_rps * load_share / (X * ρ))
-    replicas_min: 0
-    latency_s: 0        # W: time one request spends in this tier
-    in_flight: 0        # L = λ W  (λ = peak_rps * load_share)
-    cold_start_s: 0
-    scale_signal: ""    # cpu | queue_depth | concurrency | schedule | none
-    gpu: {type: none, per_replica: 0, sharing: none}   # sharing: dedicated | time-slicing | mps | mig | none
-evidence:             # copy from YOUR results files; the checker compares
-  from_s1: {X_gpu_img_s: 17911.28, T_cold_s: 0.3583}
+  assumption_why: "Giả định 400 camera tại một cụm kho, mỗi camera gửi tối đa 1 ảnh/giây vào giờ cao điểm; trung bình ngày thấp hơn 1.5 lần. SLO 300 ms dành ngân sách cho truyền ảnh, xếp hàng và trả kết quả. Benchmark S1 có p95 suy luận 11.95 ms; X_gpu_img_s đo với batch 256 nên sizing GPU giả định gom batch liên tục và cần load test batch-serving trước triển khai thật."
+tiers:
+  - name: "API tiếp nhận và điều phối"
+    kind: Deployment
+    bound: cpu
+    load_share: 1.0
+    per_replica_rps: 1000
+    target_util: 0.7
+    replicas_peak: 1
+    replicas_min: 1
+    latency_s: 0.005
+    in_flight: 2
+    cold_start_s: 2
+    scale_signal: cpu
+    gpu: {type: none, per_replica: 0, sharing: none}
+  - name: "Model phân loại tuyến"
+    kind: InferenceService
+    bound: gpu
+    load_share: 1.0
+    per_replica_rps: 17911.276481526096
+    target_util: 0.7
+    replicas_peak: 1
+    replicas_min: 1
+    latency_s: 0.0119517
+    in_flight: 4.78068
+    cold_start_s: 0.35830279998481274
+    scale_signal: queue_depth
+    gpu: {type: "NVIDIA GeForce RTX 3050 Laptop GPU", per_replica: 1, sharing: dedicated}
+evidence:
+  from_s1: {X_gpu_img_s: 17911.276481526096, T_cold_s: 0.35830279998481274}
   from_s2: {queue_policy_p95_wait_s: 1, cpu_policy_p95_wait_s: 114}
 cost:
-  gpu_hour_usd: 0
-  gpu_hours_per_day_min: 0
-  gpu_hours_per_day_peak: 0
-  usd_per_1k_requests: 0
-failure_modes:        # at least 3, specific to YOUR app
-  - {what: "", detect: "", respond: ""}
+  gpu_hour_usd: 0.35
+  gpu_hours_per_day_min: 24
+  gpu_hours_per_day_peak: 24
+  usd_per_1k_requests: 0.00024306
+failure_modes:
+  - what: "Ảnh nhòe do rung băng chuyền làm model nhầm tuyến hoặc giảm confidence."
+    detect: "Theo dõi confidence p5, tỷ lệ ảnh blur và tỷ lệ kiện vào tuyến sửa lỗi theo camera."
+    respond: "Đưa ảnh confidence thấp vào hàng kiểm tra thủ công; cảnh báo bảo trì camera/băng chuyền."
+  - what: "Ánh sáng hoặc góc camera thay đổi làm dữ liệu lệch khỏi tập huấn luyện."
+    detect: "Theo dõi drift embedding theo camera và tỷ lệ sai nhãn từ kiện quét lại."
+    respond: "Cô lập camera drift, dùng ngưỡng confidence bảo thủ và cập nhật model qua canary."
+  - what: "Xe tải đến dồn dập làm hàng ảnh chờ tăng nhanh hơn tốc độ suy luận."
+    detect: "Cảnh báo queue_depth, tuổi ảnh lâu nhất và p95 end-to-end."
+    respond: "Scale theo queue depth, ưu tiên băng chuyền đang hoạt động; báo quản lý trạm nếu hàng chờ tiếp tục tăng."
+  - what: "Model mới lệch mapping nhãn tuyến hoặc thiếu lớp kiện hiếm."
+    detect: "Theo dõi confusion matrix, tỷ lệ kiện bị trả về theo phiên bản và tính hợp lệ của nhãn đầu ra."
+    respond: "Dừng rollout, rollback model ổn định và đưa nhãn bất thường vào hàng xác minh."
