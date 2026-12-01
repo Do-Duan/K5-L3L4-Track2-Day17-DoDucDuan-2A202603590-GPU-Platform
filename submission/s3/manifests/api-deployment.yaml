@@ -1,0 +1,69 @@
+# Tier "API tiếp nhận và điều phối": receives images from cameras, validates them,
+# queues them for the model and returns the route label to the conveyor controller.
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: parcel-api
+  namespace: sorting
+  labels: {app: parcel-api}
+spec:
+  replicas: 2                            # design.yaml says 1; run 2 so one node failure does not stop sorting
+  selector:
+    matchLabels: {app: parcel-api}
+  template:
+    metadata:
+      labels: {app: parcel-api}
+    spec:
+      containers:
+        - name: api
+          image: registry.example.com/sorting/parcel-api:1.0.0
+          ports:
+            - containerPort: 8000
+          env:
+            - name: MODEL_URL
+              value: http://parcel-classifier-predictor.sorting.svc.cluster.local:8080/v2/models/parcel-classifier/infer
+            - name: REQUEST_TIMEOUT_MS
+              value: "250"               # leave room inside the 300 ms SLO
+          resources:
+            requests: {cpu: 500m, memory: 512Mi}
+            limits: {memory: 512Mi}
+          # Ready only when the API can reach the model tier and its queue is connected.
+          readinessProbe:
+            httpGet: {path: /ready, port: 8000}
+            periodSeconds: 5
+            failureThreshold: 2
+          livenessProbe:
+            httpGet: {path: /healthz, port: 8000}
+            periodSeconds: 10
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: parcel-api
+  namespace: sorting
+spec:
+  selector: {app: parcel-api}
+  ports:
+    - port: 80
+      targetPort: 8000
+---
+# design.yaml scale_signal: cpu for this tier (target_util 0.7).
+apiVersion: autoscaling/v2
+kind: HorizontalPodAutoscaler
+metadata:
+  name: parcel-api
+  namespace: sorting
+spec:
+  scaleTargetRef:
+    apiVersion: apps/v1
+    kind: Deployment
+    name: parcel-api
+  minReplicas: 2
+  maxReplicas: 6
+  metrics:
+    - type: Resource
+      resource:
+        name: cpu
+        target:
+          type: Utilization
+          averageUtilization: 70

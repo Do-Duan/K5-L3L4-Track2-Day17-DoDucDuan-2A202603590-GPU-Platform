@@ -1,0 +1,32 @@
+# Scale the GPU predictor on QUEUE DEPTH, not CPU (design.yaml scale_signal: queue_depth).
+# S2 evidence: the CPU policy let p95 wait reach 114 s while the queue policy kept it at 1 s,
+# because a worker that is waiting on work/IO shows low CPU even when the queue is long.
+apiVersion: keda.sh/v1alpha1
+kind: ScaledObject
+metadata:
+  name: parcel-classifier-queue
+  namespace: sorting
+spec:
+  scaleTargetRef:
+    name: parcel-classifier-predictor     # Deployment created by the InferenceService (RawDeployment)
+  minReplicaCount: 1
+  maxReplicaCount: 3
+  pollingInterval: 5                      # same decision interval as the S2 autoscaler (DECIDE_EVERY = 5 s)
+  cooldownPeriod: 120                     # do not drop a GPU replica right after a burst: re-adding it pays the cold start again
+  advanced:
+    horizontalPodAutoscalerConfig:
+      behavior:
+        scaleUp:
+          stabilizationWindowSeconds: 0   # react to a growing queue immediately
+        scaleDown:
+          stabilizationWindowSeconds: 120
+  triggers:
+    - type: prometheus
+      metadata:
+        serverAddress: http://prometheus.monitoring:9090
+        # requests waiting in the API's dispatch queue for the model
+        query: sum(parcel_dispatch_queue_depth{namespace="sorting"})
+        # target backlog per replica. Derivation (write it in DESIGN):
+        # one replica ≈ 17 911 img/s ÷ 10 img/request ≈ 1 791 req/s; at ρ = 0.7 ≈ 1 250 req/s.
+        # Draining a backlog of 250 requests takes ≈ 0.2 s, inside the 300 ms SLO budget.
+        threshold: "250"

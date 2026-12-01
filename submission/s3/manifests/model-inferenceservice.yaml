@@ -1,0 +1,62 @@
+# Tier "Model phân loại tuyến" — the GPU tier that matters most.
+# KServe InferenceService in RawDeployment mode, so the predictor is a plain Deployment
+# named "parcel-classifier-predictor" that KEDA can scale on queue depth (see model-keda-scaledobject.yaml).
+apiVersion: serving.kserve.io/v1beta1
+kind: InferenceService
+metadata:
+  name: parcel-classifier
+  namespace: sorting
+  annotations:
+    serving.kserve.io/deploymentMode: RawDeployment
+    serving.kserve.io/autoscalerClass: external      # scaling is done by KEDA, not KServe's HPA
+spec:
+  predictor:
+    minReplicas: 1                                    # design.yaml replicas_min
+    maxReplicas: 3                                    # replicas_peak = 1, plus headroom for a burst / one bad node
+    containers:
+      - name: kserve-container
+        image: registry.example.com/sorting/parcel-classifier:1.0.0   # ResNet-18, fp16 + channels_last (S1 tag cl_infer_only)
+        args: ["--model_name=parcel-classifier", "--max_batch_size=256", "--max_batch_delay_ms=10"]
+        ports:
+          - containerPort: 8080
+            protocol: TCP
+        env:
+          - name: MODEL_PATH
+            value: /mnt/models/resnet18_parcel.pt
+        resources:
+          requests:
+            cpu: "2"
+            memory: 4Gi
+            nvidia.com/gpu: 1                         # whole GPU, dedicated (design.yaml gpu.per_replica)
+          limits:
+            memory: 4Gi
+            nvidia.com/gpu: 1
+        # Ready ONLY after the weights are loaded and one warm-up batch has run on the GPU.
+        # KServe v2 protocol: /v2/models/<name>/ready returns 200 only when the model is loaded.
+        readinessProbe:
+          httpGet:
+            path: /v2/models/parcel-classifier/ready
+            port: 8080
+          initialDelaySeconds: 2
+          periodSeconds: 2
+          failureThreshold: 3
+        # Liveness only checks the server process; it must not depend on the model being loaded,
+        # otherwise a slow load would get the pod killed in a restart loop.
+        livenessProbe:
+          httpGet:
+            path: /v2/health/live
+            port: 8080
+          initialDelaySeconds: 10
+          periodSeconds: 10
+        # Covers image pull + CUDA init + weight load, which is much longer than the 0.36 s
+        # T_cold measured in S1 (that number is only load-weights + first batch).
+        startupProbe:
+          httpGet:
+            path: /v2/health/live
+            port: 8080
+          periodSeconds: 5
+          failureThreshold: 24                        # up to 120 s to start
+    tolerations:
+      - key: nvidia.com/gpu
+        operator: Exists
+        effect: NoSchedule
