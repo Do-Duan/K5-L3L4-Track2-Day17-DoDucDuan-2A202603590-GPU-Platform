@@ -57,11 +57,11 @@ def gpu_preprocess(x):
     mean, std = _NORM[key]
     x = x.float().div_(255)
     x = F.interpolate(x, size=(IMAGE_SIZE, IMAGE_SIZE), mode="bilinear", align_corners=False)
-    return (x - mean) / std
+    return ((x - mean) / std).contiguous(memory_format=torch.channels_last)
 
 
 def build_model() -> torch.nn.Module:
-    return torchvision.models.resnet18(num_classes=10)
+    return torchvision.models.resnet18(num_classes=10).to(memory_format=torch.channels_last)
 
 
 def make_optimizer(model):
@@ -98,7 +98,7 @@ def train_one_epoch(model, opt, loader, device) -> list[float]:
 
 
 def prepare_for_inference(model, device):
-    return model.to(device).eval()
+    return model.to(device, memory_format=torch.channels_last).eval()
 
 
 @torch.no_grad()
