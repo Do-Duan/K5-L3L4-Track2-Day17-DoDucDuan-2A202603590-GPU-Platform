@@ -7,6 +7,8 @@ There are two separate problems in the code below.
 """
 from __future__ import annotations
 
+import zlib
+
 
 def shard_key(parcel_id: str) -> str:
     # parcel ids look like "HCM-0042-0000137": depot - route - sequence
@@ -14,4 +16,6 @@ def shard_key(parcel_id: str) -> str:
 
 
 def shard_of(key: str, n: int) -> int:
-    return hash(key) % n
+    # built-in hash() of str is salted per process (PYTHONHASHSEED), so spawned workers
+    # disagree on ownership; crc32 gives the same value in every process.
+    return zlib.crc32(key.encode()) % n
